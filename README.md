@@ -24,6 +24,8 @@ cuda-mock gives GPU-less machines a full CUDA experience on two fronts:
 
 It is a *testing appliance*, not a performance simulator: correctness,
 API-semantics, and error paths run for real; speed does not pretend to.
+**It will not accelerate AI inference or any GPU workload** — see
+[Is this for me?](#is-this-for-me) for what it is and isn't good for.
 
 ## Where it runs
 
@@ -49,6 +51,124 @@ saxpy<<<1024, 256>>>: 262144 elements in 702.68 ms (CPU-emulated)
 max abs error   : 0
 PASS
 ```
+
+## Is this for me?
+
+**In one line:** cuda-mock lets you *write, run, and test CUDA code* on a machine
+with no NVIDIA GPU. It is a **correctness** tool, not an accelerator.
+
+### ❌ It will NOT speed up AI inference, training, or any GPU workload
+
+This is the most common misunderstanding, so it's worth being blunt: running
+your LLM, PyTorch training, or any compute job through cuda-mock would make it
+**dramatically slower**, not faster.
+
+The appliance executes kernels by *interpreting* PTX — walking one virtual GPU
+instruction at a time on your CPU. A 30-billion-parameter LLM needs roughly
+**60 billion floating-point operations per token**. A real GPU does that in
+milliseconds; an interpreter would need hours. There is no path where this
+helps inference.
+
+**If you want to run a local LLM on a GPU-less machine**, use
+[llama.cpp](https://github.com/ggml-org/llama.cpp) or
+[Ollama](https://ollama.com) with a quantized GGUF model. They use
+hand-optimized CPU (AVX/NEON) kernels — orders of magnitude faster than any
+emulator. On 16 GB of RAM, a 30B model needs roughly Q3_K_M/Q4_K_S quantization
+to fit alongside your context. That is the right tool for that job; cuda-mock
+has nothing to add there.
+
+### ✅ You *will* benefit if any of these describe you
+
+**You write CUDA (or want to learn it) and don't have a GPU.**
+Get the hard part right locally — indexing, `__syncthreads()`, shared-memory
+tiling, reductions, atomics, race conditions — with real execution and real
+numbers. Then rent a cloud GPU only for the performance run. Most of the work
+happens before you ever need the hardware.
+
+**An AI coding agent writes CUDA for you.**
+This is the strongest fit if you already run a local LLM. Normally a model
+emits a kernel and *nobody can check it* without a GPU — so bugs sail through.
+With cuda-mock on the PATH, the agent loop becomes
+`write → compile → run → compare results → fix`, which is a genuine feedback
+signal instead of a guess. It also removes the failure mode where an agent hits
+"no CUDA-capable device is detected" and either gives up or invents a
+workaround.
+
+**You need CI for a CUDA project.**
+GitHub-hosted runners have no GPUs. This repo's own CI compiles with the real
+`nvcc` and runs its whole kernel suite on standard x86_64 runners — the same
+pattern works for your project.
+
+**You teach or study GPU programming.**
+A whole class can run real CUDA on laptops. `CUMOCK_STRICT=1` turns
+out-of-bounds copies and wrong `cudaMemcpyKind` directions into hard errors —
+catching mistakes a real GPU would silently tolerate.
+
+**You have a CUDA binary and want to see what it does.**
+Even a pre-built, statically-linked third-party binary runs, and
+`CUMOCK_LAUNCH_LOG=file` records every kernel launch with its grid/block
+geometry.
+
+**You need to test paths your hardware can't reproduce.**
+Pretend you have an H100, or eight GPUs, or only 64 MB of VRAM
+(`CUMOCK_MEM_LIMIT=64M`) to exercise out-of-memory handling — in seconds,
+without owning any of it.
+
+### How fast is it, really?
+
+Slow, by design — it optimizes for correctness, not speed. Expect kernels that
+take *microseconds* on a real GPU to take *milliseconds to seconds* here. That
+is fine for test suites and debugging (this repo's own 39-check appliance suite
+finishes in about two minutes) and useless for production work.
+
+One practical tip for the native runtime: grid-stride loops (fewer blocks, more
+work per thread) run dramatically faster than huge grids of tiny blocks,
+because each block boundary costs a real thread rendezvous. That also happens
+to be good CUDA style.
+
+### How much RAM do I need?
+
+"Device" memory **is** your host RAM. Pages are allocated lazily, so a large
+`cudaMalloc` costs nothing until the kernel touches it — but a kernel that
+writes every byte really does use that much.
+
+On a 16 GB laptop, cap it explicitly so a runaway allocation can't swap your
+machine to a standstill:
+
+```sh
+export CUMOCK_MEM_LIMIT=2G   # cudaMalloc past this returns cudaErrorMemoryAllocation
+export CUMOCK_DEVICE=a100    # what your code *believes* it is running on
+```
+
+Those two are independent on purpose: your program can think it has a 40 GB
+A100 while you test the OOM path against a 2 GB ceiling.
+
+### Will my PyTorch / TensorFlow code work?
+
+No. Frameworks need far more surface than this project mocks (cuDNN, the full
+cuBLAS/cuSOLVER API, memory pools, streams-per-thread semantics, and much
+more). cuda-mock targets **your own CUDA C++ code** and the common math
+libraries (cuBLAS, cuRAND, cuFFT, cuSPARSE). For PyTorch without a GPU, just
+use its native CPU backend — it is well optimized and already built in.
+
+### Are the results trustworthy?
+
+Yes for correctness — that is the entire point. Kernels genuinely execute:
+every thread runs, `__syncthreads()` is a real barrier, atomics are real atomic
+operations, and the test suites verify numerical results against independent
+references rather than just checking that calls return success.
+
+What it does **not** reproduce: performance, warp-level timing races, and
+cross-stream overlap bugs (streams are synchronous here). Anything the project
+cannot execute correctly is refused loudly rather than approximated — a wrong
+answer is worse than an honest error.
+
+### Do I need Docker?
+
+No. The native runtime needs only `clang++` or `g++` and `python3`, and it
+executes kernels on your CPU. The Docker appliance is optional and adds
+*toolchain fidelity*: the genuine NVIDIA `nvcc`, real PTX generation, real
+compiler diagnostics, and the ability to run pre-built CUDA binaries.
 
 ## Quickstart
 
