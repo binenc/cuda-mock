@@ -25,6 +25,9 @@ _Last updated: 2026-07-16_
 | 3.6 | **Library breadth**: cuRAND (host + device), wider cuBLAS (geam/ger/syrk/trsm/gemmBatched/gemmEx), cooperative groups; + LICENSE/THIRD_PARTY_NOTICES | ✅ Done (2026-07-16) | native 19/19, container 33/33 |
 | 3.7 | **cuFFT** (1D C2C/Z2Z/R2C/C2R, batched) both fronts; **GitHub Actions CI**; published to github.com/binenc/cuda-mock | ✅ Done (2026-07-16) | native 20/20, container 36/36 |
 | 3.8 | **cuSPARSE** generic API (CSR SpMV N/T, SpMM) both fronts — completes the math-library set | ✅ Done (2026-07-16) | native 21/21, container 39/39 |
+| 6 | **Real-world validation** — build & run third-party open-source CUDA projects, fix what breaks | 📋 Planned | — |
+| 7 | **Thrust subset** — device_vector/host_vector, sort, reduce, transform, fill, sequence | 📋 Planned | — |
+| 8 | **Interpreter speed** — warp-SIMD execution + JIT; the "nobody expects this to be fast" target | 📋 Planned | — |
 | 5 | Moonshot: PTX → Metal (kernels on the Apple GPU) | 💭 Idea | — |
 
 ## What works today
@@ -268,8 +271,69 @@ make appliance-test   # in-container suite (39 checks)
 export PATH="$PWD/bin:$PATH"   # nvcc + nvidia-smi shims for this shell
 ```
 
-## Possible future work
-- cuDNN surface; a Thrust subset; cuFFT 2D/3D.
-- Perf: interned dispatch in the interpreter hot loop; fiber scheduling for
-  the native runtime's barriers.
+## Roadmap (planned phases, in order)
+
+### Phase 6 — Real-world validation
+Everything this project has executed so far was written *for* it. The next
+honest step is code we didn't write: clone real open-source CUDA projects,
+build and run their test suites in the appliance, and fix what breaks.
+
+- Good candidates: small-to-mid CUDA libraries and samples with their own test
+  suites (kernel-heavy, few external deps). Start with projects that use plain
+  CUDA C++ before ones pulling cuDNN/Thrust.
+- Method: `docker run -v $PWD:/src -w /src cuda-mock-appliance bash -c "make && ./tests"`.
+  Capture every failure; each one becomes a work item.
+- Expected finds: missing runtime/driver entry points, unsupported PTX
+  instructions, texture/surface usage, stream-ordering assumptions, and
+  libraries we don't mock yet.
+- Success = a short compatibility table in the README listing real projects
+  that build and pass, which is a far stronger claim than self-written tests.
+
+### Phase 7 — Thrust subset
+Thrust appears in a large share of real CUDA code and is currently the most
+likely single blocker for "will my project compile".
+
+- Scope: `thrust::device_vector` / `host_vector`, `sort`, `sort_by_key`,
+  `reduce`, `transform`, `fill`, `sequence`, `copy`, `inner_product`,
+  `exclusive_scan` / `inclusive_scan`, plus the `thrust::device` execution
+  policy.
+- Header-only, matching the existing pattern: a shared core plus
+  `include/thrust/*.h`. Native front first; in the appliance, first check
+  whether NVIDIA's *real* Thrust headers already work on top of the mock
+  cudart (they may — Thrust is header-only and sits on the runtime API), and
+  only ship our own if they don't.
+
+### Phase 8 — Interpreter speed ("the magic point")
+Today the interpreter walks one PTX instruction per CUDA thread. The goal is
+to make a CPU-hosted GPU emulator fast enough that people don't expect it.
+A ladder of increasingly ambitious steps, each independently shippable:
+
+1. **Kill the hot-loop waste.** `run_slice` currently clones each
+   instruction's operand vector per execution — remove it, flatten registers,
+   and precompute operand slots at parse time. Cheap, likely 2-3x.
+2. **Threaded dispatch.** Replace the big `match` with a precomputed jump
+   table / tail-call dispatch so branch prediction stops thrashing. ~1.5-2x.
+3. **Closure compilation.** Translate each basic block once into a `Vec` of
+   small closures (or a bytecode with fused operands), so per-instruction
+   decoding disappears entirely. ~2-3x on top.
+4. **Warp-SIMD execution — the real prize.** CUDA's own model is SIMT: the 32
+   threads of a warp execute the *same* instruction. Instead of interpreting
+   them one at a time, execute all 32 lanes at once in SIMD registers
+   (AVX2/AVX-512 on x86_64, NEON on arm64), with a lane mask for divergence
+   (`@p` predicates and branches become mask operations, exactly as real
+   hardware does it). This matches the architecture instead of fighting it and
+   is where an 8-32x step change lives.
+5. **JIT.** Compile hot kernels to native code with Cranelift (small, pure-Rust
+   backend) instead of interpreting. Combined with (4) this is the point where
+   CPU-side CUDA stops feeling emulated.
+
+Honest framing: even at its best this targets *usable* speed for test suites
+and small workloads — not GPU parity, and never a reason to run production
+inference here.
+
+### Later / lower priority
+- cuDNN surface (large, low ROI for a mock); cuFFT 2D/3D.
+- Async stream semantics, so cross-stream races can reproduce.
+- Native Windows (MSVC) support; today Windows goes through WSL2 or Docker.
+- Fiber scheduling for the native runtime's block barriers.
 - The moonshot: PTX → Metal, so kernels run on the Apple GPU.

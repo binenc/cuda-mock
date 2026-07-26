@@ -360,9 +360,24 @@ just get `-I include/`; other flags pass through to clang.
 
 ## Roadmap
 
-- cuDNN surface; a Thrust subset; cuFFT 2D/3D.
-- Interpreter perf (interned dispatch in the hot loop).
-- The moonshot: PTX → Metal, so kernels run on the Apple GPU.
+Planned next, in order (details in [PROGRESS.md](PROGRESS.md)):
+
+1. **Real-world validation** — build and run third-party open-source CUDA
+   projects in the appliance and fix what breaks. Everything executed so far
+   was written for this project; the next honest step is code we didn't write,
+   ending in a compatibility table of real projects that pass.
+2. **Thrust subset** — `device_vector`, `sort`, `reduce`, `transform`, scans.
+   Currently the most likely blocker for compiling an existing project.
+3. **Interpreter speed** — the ambitious one. Today it interprets one PTX
+   instruction per CUDA thread. The plan: strip the hot loop, switch to
+   threaded dispatch and closure compilation, then execute a **whole warp's 32
+   lanes at once in SIMD** (AVX2/AVX-512/NEON) with a divergence mask — which
+   is exactly how the real hardware thinks — and finally JIT hot kernels with
+   Cranelift. Target: fast enough that a CPU-hosted GPU emulator stops feeling
+   like one.
+
+Later: cuDNN surface, cuFFT 2D/3D, async stream semantics, native Windows
+(MSVC), and the moonshot — PTX → Metal, so kernels run on the Apple GPU.
 
 Licensed [MIT](LICENSE); portions derived from ZLUDA — see
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Phase status, decision log,
