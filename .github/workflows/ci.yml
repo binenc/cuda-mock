@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  native-linux:
+    name: native suite (Linux, gcc)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends g++ python3
+      - name: Run native test suite
+        run: CUMOCK_CXX=g++ ./tests/run_tests.sh
+      - name: Run the saxpy example
+        run: CUMOCK_CXX=g++ ./bin/cumock run examples/saxpy.cu
+
+  native-macos:
+    name: native suite (macOS, clang)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run native test suite
+        run: ./tests/run_tests.sh
+
+  ptxrt-crate:
+    name: ptxrt interpreter (cargo test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: cargo test
+        working-directory: appliance/ptxrt
+        run: cargo test --all-targets
+
+  appliance:
+    name: appliance (real nvcc, x86_64 native)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build appliance image
+        run: docker build -f appliance/Dockerfile -t cuda-mock-appliance .
+      - name: Run in-container suite
+        run: docker run --rm cuda-mock-appliance /opt/cumock/tests/run.sh
