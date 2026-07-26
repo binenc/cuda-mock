@@ -23,6 +23,7 @@ COPY appliance/stub/ /opt/cumock/src/
 COPY include/cumock/blas_core.h /opt/cumock/src/blas_core.h
 COPY include/cumock/rand_core.h /opt/cumock/src/rand_core.h
 COPY include/cumock/fft_core.h /opt/cumock/src/fft_core.h
+COPY include/cumock/sparse_core.h /opt/cumock/src/sparse_core.h
 COPY appliance/ptxrt/prebuilt/${PTXRT_ARCH}/libptxrt.a /opt/cumock/src/
 
 RUN mkdir -p /opt/cumock/lib /opt/cumock/bin \
@@ -57,6 +58,12 @@ RUN mkdir -p /opt/cumock/lib /opt/cumock/bin \
         -o /opt/cumock/lib/libcufft.so.11 -Wl,-soname,libcufft.so.11 \
         -Wl,--version-script=/opt/cumock/src/libcufft.ver \
     && ln -s libcufft.so.11 /opt/cumock/lib/libcufft.so \
+    && g++ -shared -fPIC -O2 -std=c++17 -Wno-deprecated-declarations \
+        -I/usr/local/cuda/include -I/opt/cumock/src \
+        /opt/cumock/src/cusparse_shim.cpp \
+        -o /opt/cumock/lib/libcusparse.so.12 -Wl,-soname,libcusparse.so.12 \
+        -Wl,--version-script=/opt/cumock/src/libcusparse.ver \
+    && ln -s libcusparse.so.12 /opt/cumock/lib/libcusparse.so \
     && echo /opt/cumock/lib > /etc/ld.so.conf.d/000-cumock.conf \
     && ldconfig
 

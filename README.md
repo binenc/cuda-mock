@@ -9,15 +9,15 @@ RAM to stand in for VRAM.**
 
 cuda-mock gives GPU-less machines a full CUDA experience on two fronts:
 
-- **Native runtime (Phase 1)** — a mock `cuda_runtime.h` plus a tiny compiler
-  driver: compiles CUDA sources with the system clang and **actually executes
+- **Native runtime** — a mock `cuda_runtime.h` plus a tiny compiler driver:
+  compiles CUDA sources with the system clang/gcc and **actually executes
   kernels on your CPU cores**, with a virtual GPU whose identity, VRAM budget,
   and error behavior you control. Includes `nvcc` and `nvidia-smi` shims so
   scripts and AI agents that probe for CUDA find a working environment instead
   of "command not found".
 - **Docker appliance** — a container with the **genuine NVIDIA nvcc** plus
   ABI-compatible mock `libcudart.so.12` / `libcuda.so.1` / `libcublas.so.12` /
-  `libcurand.so.10` / `libcufft.so.11`: real-toolchain compile fidelity, and a Rust PTX
+  `libcurand.so.10` / `libcufft.so.11` / `libcusparse.so.12`: real-toolchain compile fidelity, and a Rust PTX
   interpreter that **actually runs the kernels** on the CPU. Even a pre-built,
   fully statically-linked CUDA binary — one you have no source for — executes,
   via the reverse-engineered driver dark-API (see "Statically linked cudart").
@@ -54,8 +54,8 @@ PASS
 
 ```sh
 # no install step — clang++ and python3 are the only dependencies
-git clone <this repo> && cd cuda-mock
-make test                     # build & run the full suite (20 tests)
+git clone https://github.com/binenc/cuda-mock && cd cuda-mock
+make test                     # build & run the full suite (21 tests)
 make example                  # the saxpy demo above
 
 bin/cumock build my_kernels.cu -o my_app     # nvcc-style build
@@ -117,16 +117,17 @@ Inside the container:
   (`__shfl_*_sync`, `__ballot_sync`, `__any/all_sync`, `__activemask`), and
   per-thread local memory all work — reductions, tiled kernels, and
   warp-shuffle algorithms run and are numerically verified in the suite.
-- **cuBLAS, cuRAND, and cuFFT work on both fronts**: natively via header-only
+- **cuBLAS, cuRAND, cuFFT, and cuSPARSE work on both fronts**: natively via header-only
   [cublas_v2.h](include/cublas_v2.h) / [curand.h](include/curand.h) /
-  [cufft.h](include/cufft.h), and in the appliance via mock `libcublas.so.12` /
-  `libcurand.so.10` / `libcufft.so.11` (compiled against NVIDIA's real headers,
-  matching ABIs). cuBLAS: S/D gemm (+ strided- and pointer-batched), gemmEx,
+  [cufft.h](include/cufft.h) / [cusparse.h](include/cusparse.h), and in the appliance via mock `libcublas.so.12` /
+  `libcurand.so.10` / `libcufft.so.11` / `libcusparse.so.12` (compiled against
+  NVIDIA's real headers, matching ABIs). cuBLAS: S/D gemm (+ strided- and pointer-batched), gemmEx,
   gemv, geam, ger, syrk, trsm, axpy, dot, scal, nrm2, asum, copy. cuRAND: host
   generators (uniform/normal/lognormal, float/double/int) + device API
   (`curand_init`/`curand_uniform`/`curand_normal`). cuFFT: 1D C2C/Z2Z/R2C/C2R,
-  batched (radix-2 FFT + exact DFT fallback). All deterministic and verified
-  against references.
+  batched (radix-2 FFT + exact DFT fallback). cuSPARSE: generic API — CSR
+  SpMV (normal/transpose) and SpMM. All deterministic and verified against
+  references.
 - **Cooperative groups**: [cooperative_groups.h](include/cooperative_groups.h)
   — `thread_block`, warp tiles (`tiled_partition`), `sync`/`shfl`/`reduce`.
 - **Device-function calls execute** too: each thread carries a stack of call
@@ -224,8 +225,8 @@ just get `-I include/`; other flags pass through to clang.
 
 ## Not supported (yet)
 
-- **Libraries**: cuDNN, cuSPARSE, Thrust, CUB, texture objects.
-  (cuBLAS + cuRAND + cuFFT + cooperative groups ARE supported on both fronts; the
+- **Libraries**: cuDNN, Thrust, CUB, texture objects.
+  (cuBLAS + cuRAND + cuFFT + cuSPARSE + cooperative groups ARE supported on both fronts; the
   driver API `cuXxx` executes in the appliance.)
 - `__CUDA_ARCH__` is intentionally undefined: `#if __CUDA_ARCH__` blocks take
   their host/fallback branch.
@@ -239,7 +240,7 @@ just get `-I include/`; other flags pass through to clang.
 
 ## Roadmap
 
-- More library breadth: cuFFT, cuSPARSE, cuDNN surface; a Thrust subset.
+- cuDNN surface; a Thrust subset; cuFFT 2D/3D.
 - Interpreter perf (interned dispatch in the hot loop).
 - The moonshot: PTX → Metal, so kernels run on the Apple GPU.
 
@@ -254,7 +255,7 @@ bin/cumock             the compiler driver (python, no deps)
 bin/nvcc               nvcc-compatible shim over cumock build
 bin/nvidia-smi         nvidia-smi shim for the virtual GPU
 include/               mock cuda_runtime.h + cumock/* implementation headers
-tests/run_tests.sh     native 20-test suite (make test)
+tests/run_tests.sh     native 21-test suite (make test)
 examples/saxpy.cu      demo (make example)
 appliance/             Dockerfile, mock libcudart/libcuda, in-container tests
 appliance/ptxrt/       Rust PTX interpreter (executes nvcc-compiled kernels)

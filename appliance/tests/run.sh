@@ -41,6 +41,8 @@ check "compile curand_test.cu (real nvcc -lcurand)" \
   nvcc curand_test.cu -o /tmp/curand_test -lcurand
 check "compile cufft_test.cu (real nvcc -lcufft)" \
   nvcc cufft_test.cu -o /tmp/cufft_test -lcufft
+check "compile cusparse_test.cu (real nvcc -lcusparse)" \
+  nvcc cusparse_test.cu -o /tmp/cusparse_test -lcusparse
 check "compile driver_probe.cpp (g++ -lcuda)" \
   g++ -O2 driver_probe.cpp -o /tmp/driver_probe -I/usr/local/cuda/include \
   -L/opt/cumock/lib -lcuda
@@ -62,12 +64,15 @@ check "run cublas_test (mock libcublas, VERIFIED)" /tmp/cublas_test
 check "run cublas_ext_test (geam + batched gemm, VERIFIED)" /tmp/cublas_ext_test
 check "run curand_test (mock libcurand, VERIFIED)" /tmp/curand_test
 check "run cufft_test (mock libcufft, VERIFIED)" /tmp/cufft_test
+check "run cusparse_test (mock libcusparse, VERIFIED)" /tmp/cusparse_test
 check "binary resolves mock libcublas.so.12" \
   bash -c "ldd /tmp/cublas_test | grep -q '/opt/cumock/lib/libcublas.so.12'"
 check "binary resolves mock libcurand.so.10" \
   bash -c "ldd /tmp/curand_test | grep -q '/opt/cumock/lib/libcurand.so.10'"
 check "binary resolves mock libcufft.so.11" \
   bash -c "ldd /tmp/cufft_test | grep -q '/opt/cumock/lib/libcufft.so.11'"
+check "binary resolves mock libcusparse.so.12" \
+  bash -c "ldd /tmp/cusparse_test | grep -q '/opt/cumock/lib/libcusparse.so.12'"
 check "stock nvcc without wrapper (LZ4 fatbin) still executes" bash -c \
   '/usr/local/cuda/bin/nvcc -cudart shared warp_local.cu -o /tmp/wl2 \
    && CUMOCK_LAUNCH_LOG=/tmp/l2.log /tmp/wl2 >/dev/null \

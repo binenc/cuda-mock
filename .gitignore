@@ -4,3 +4,6 @@ appliance/ptxrt/prebuilt/
 *.o
 a.out
 .DS_Store
+
+# CI workflow: needs a workflow-scoped token to push; add manually when available
+.github/workflows/

@@ -1,0 +1,5 @@
+/* Match the symbol-version node of the real libcusparse.so.12. */
+libcusparse.so.12 {
+  global:
+    *;
+};

@@ -1,10 +1,10 @@
 # cuda-mock — Progress
 
-**Mission:** Mac developers (and the AI agents working beside them) get a full
-CUDA experience without an NVIDIA GPU — no `nvcc: command not found`, no
-"no CUDA-capable device is detected", ever.
+**Mission:** any machine — and the AI agents working on it — gets a full CUDA
+experience without an NVIDIA GPU: no `nvcc: command not found`, no "no
+CUDA-capable device is detected", ever. Kernels actually run; results are real.
 
-_Last updated: 2026-07-14_
+_Last updated: 2026-07-16_
 
 ## Status at a glance
 
@@ -23,7 +23,8 @@ _Last updated: 2026-07-14_
 | 4.4 | **Static cudart**: Layer-1 wrapper forces shared; driver stub gains CUDA 12 library API | ✅ Done (2026-07-16) | part of 28/28 |
 | 4.5 | **Dark-ABI cracked**: implement cuGetExportTable tables + port NVIDIA's integrity-check hash → arbitrary pre-built fully-static binaries EXECUTE | ✅ Done (2026-07-16) | part of 33/33 |
 | 3.6 | **Library breadth**: cuRAND (host + device), wider cuBLAS (geam/ger/syrk/trsm/gemmBatched/gemmEx), cooperative groups; + LICENSE/THIRD_PARTY_NOTICES | ✅ Done (2026-07-16) | native 19/19, container 33/33 |
-| 3.7 | **cuFFT** (1D C2C/Z2Z/R2C/C2R, batched) both fronts; **GitHub Actions CI** (native linux+macos, crate, x86_64 appliance); published to github.com/binenc/cuda-mock | ✅ Done (2026-07-16) | native 20/20, container 36/36 |
+| 3.7 | **cuFFT** (1D C2C/Z2Z/R2C/C2R, batched) both fronts; **GitHub Actions CI**; published to github.com/binenc/cuda-mock | ✅ Done (2026-07-16) | native 20/20, container 36/36 |
+| 3.8 | **cuSPARSE** generic API (CSR SpMV N/T, SpMM) both fronts — completes the math-library set | ✅ Done (2026-07-16) | native 21/21, container 39/39 |
 | 5 | Moonshot: PTX → Metal (kernels on the Apple GPU) | 💭 Idea | — |
 
 ## What works today
@@ -260,15 +261,15 @@ _Last updated: 2026-07-14_
 ## How to run everything
 
 ```sh
-make test             # native suite   (20 tests: incl. cuBLAS, cuRAND, cuFFT, coop groups)
+make test             # native suite   (21 tests: incl. cuBLAS, cuRAND, cuFFT, cuSPARSE, coop groups)
 make example          # saxpy demo on the CPU
 make appliance        # build the container image (multi-GB base pull)
-make appliance-test   # in-container suite (36 checks)
+make appliance-test   # in-container suite (39 checks)
 export PATH="$PWD/bin:$PATH"   # nvcc + nvidia-smi shims for this shell
 ```
 
 ## Possible future work
-- More library breadth: cuFFT, cuSPARSE, cuDNN surface; a Thrust subset.
+- cuDNN surface; a Thrust subset; cuFFT 2D/3D.
 - Perf: interned dispatch in the interpreter hot loop; fiber scheduling for
   the native runtime's barriers.
 - The moonshot: PTX → Metal, so kernels run on the Apple GPU.
