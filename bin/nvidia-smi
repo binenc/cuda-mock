@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""nvidia-smi — cumock shim reporting the virtual GPU.
+
+Supports the invocations tools and LLM agents actually use: the bare table,
+-L/--list-gpus, and --query-gpu=...--format=csv[,noheader][,nounits].
+Configure with CUMOCK_DEVICE / CUMOCK_MEM_LIMIT / CUMOCK_DEVICE_COUNT.
+The stdout format mirrors the real tool; a [cumock] note goes to stderr.
+"""
+
+import os
+import sys
+import time
+
+DRIVER_VERSION = "550.54.15"
+CUDA_VERSION = "12.4"
+
+# key: (name, mem MiB, compute cap, power cap W)
+PROFILES = {
+    "a100": ("NVIDIA A100-SXM4-40GB", 40960, "8.0", 400),
+    "a100-80": ("NVIDIA A100-SXM4-80GB", 81920, "8.0", 400),
+    "h100": ("NVIDIA H100 80GB HBM3", 81920, "9.0", 700),
+    "rtx4090": ("NVIDIA GeForce RTX 4090", 24564, "8.9", 450),
+    "rtx3090": ("NVIDIA GeForce RTX 3090", 24576, "8.6", 350),
+    "v100": ("Tesla V100-SXM2-16GB", 16384, "7.0", 300),
+    "t4": ("Tesla T4", 15360, "7.5", 70),
+}
+
+
+def profile():
+    key = os.environ.get("CUMOCK_DEVICE", "a100").lower()
+    if key not in PROFILES:
+        print(f"[cumock] unknown CUMOCK_DEVICE '{key}', using a100", file=sys.stderr)
+        key = "a100"
+    name, mem, cc, power = PROFILES[key]
+    limit = os.environ.get("CUMOCK_MEM_LIMIT")
+    if limit:
+        try:
+            v = limit.strip().rstrip("Bb").rstrip("i")
+            mult = {"K": 1 / 1024, "M": 1, "G": 1024}.get(v[-1].upper())
+            mem = int(float(v[:-1]) * mult) if mult else int(v) // (1 << 20)
+        except (ValueError, IndexError):
+            pass
+    return name, mem, cc, power
+
+
+def device_count():
+    try:
+        return max(1, min(16, int(os.environ.get("CUMOCK_DEVICE_COUNT", "1"))))
+    except ValueError:
+        return 1
+
+
+def uuid_for(i):
+    return f"GPU-cumock00-0000-0000-0000-{i:012d}"
+
+
+def row3(a, b, c):
+    """One 41|24|22 three-column row, matching the real table geometry."""
+    return f"|{a:<41}|{b:<24}|{c:<22}|"
+
+
+def print_table():
+    name, mem, _cc, power = profile()
+    print(time.strftime("%a %b %d %H:%M:%S %Y"))
+    bar = "+" + "-" * 89 + "+"
+    head = (f" NVIDIA-SMI {DRIVER_VERSION}              "
+            f"Driver Version: {DRIVER_VERSION}      CUDA Version: {CUDA_VERSION}")
+    print(bar)
+    print("|" + head.ljust(89) + "|")
+    print("|" + "-" * 41 + "+" + "-" * 24 + "+" + "-" * 22 + "|")
+    print(row3(" GPU  Name                 Persistence-M", " Bus-Id          Disp.A", " Volatile Uncorr. ECC"))
+    print(row3(" Fan  Temp   Perf          Pwr:Usage/Cap", "           Memory-Usage", " GPU-Util  Compute M."))
+    print(row3("", "", "               MIG M."))
+    print("|" + "=" * 41 + "+" + "=" * 24 + "+" + "=" * 22 + "|")
+    for i in range(device_count()):
+        print(row3(f"   {i}  {name:<30} Off", f"   00000000:00:{4 + i:02X}.0 Off", "                    0"))
+        print(row3(f" N/A   35C    P0             40W / {power:>4}W", f"       0MiB / {mem:>6}MiB", "      0%      Default"))
+        print(row3("", "", "             Disabled"))
+    print("+" + "-" * 41 + "+" + "-" * 24 + "+" + "-" * 22 + "+")
+    print()
+    print(bar)
+    print("| Processes:                                                                              |")
+    print("|  GPU   GI   CI        PID   Type   Process name                              GPU Memory |")
+    print("|        ID   ID                                                               Usage      |")
+    print("|=========================================================================================|")
+    print("|  No running processes found                                                             |")
+    print(bar)
+
+
+def print_list():
+    name, _mem, _cc, _power = profile()
+    for i in range(device_count()):
+        print(f"GPU {i}: {name} (UUID: {uuid_for(i)})")
+
+
+def print_query(fields_arg, fmt):
+    name, mem, cc, _power = profile()
+    fields = [f.strip() for f in fields_arg.split(",") if f.strip()]
+    opts = [o.strip() for o in fmt.split(",")]
+    if not opts or opts[0] != "csv":
+        print("nvidia-smi: --format must start with csv", file=sys.stderr)
+        return 2
+    noheader = "noheader" in opts
+    nounits = "nounits" in opts
+
+    def unit(v, u):
+        return str(v) if nounits else f"{v} {u}"
+
+    values = {
+        "index": lambda i: str(i),
+        "name": lambda i: name,
+        "gpu_name": lambda i: name,
+        "uuid": lambda i: uuid_for(i),
+        "driver_version": lambda i: DRIVER_VERSION,
+        "count": lambda i: str(device_count()),
+        "memory.total": lambda i: unit(mem, "MiB"),
+        "memory.used": lambda i: unit(0, "MiB"),
+        "memory.free": lambda i: unit(mem, "MiB"),
+        "utilization.gpu": lambda i: unit(0, "%"),
+        "temperature.gpu": lambda i: "35",
+        "compute_cap": lambda i: cc,
+    }
+    for f in fields:
+        if f not in values:
+            print(f"nvidia-smi: field '{f}' is not supported by the cumock shim", file=sys.stderr)
+            return 2
+    if not noheader:
+        print(", ".join(fields))
+    for i in range(device_count()):
+        print(", ".join(values[f](i) for f in fields))
+    return 0
+
+
+def main():
+    args = sys.argv[1:]
+    if os.environ.get("CUMOCK_QUIET", "0") in ("", "0"):
+        print("[cumock] virtual device — this is the cuda-mock nvidia-smi shim", file=sys.stderr)
+    if not args:
+        print_table()
+        return 0
+    if args[0] in ("-L", "--list-gpus"):
+        print_list()
+        return 0
+    query = fmt = None
+    for a in args:
+        if a.startswith("--query-gpu="):
+            query = a.split("=", 1)[1]
+        elif a.startswith("--format="):
+            fmt = a.split("=", 1)[1]
+    if query:
+        return print_query(query, fmt or "csv")
+    print_table()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

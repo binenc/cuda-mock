@@ -1,0 +1,5 @@
+/* Match the symbol-version node of the real libcurand.so.10. */
+libcurand.so.10 {
+  global:
+    *;
+};

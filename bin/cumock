@@ -1,0 +1,357 @@
+#!/usr/bin/env python3
+"""cumock — build and run CUDA C++ sources on the host CPU (no GPU, no nvcc).
+
+usage:
+  cumock build [clang flags] file.cu [more sources...] [-o out]
+  cumock run   file.cu [more sources...] [clang flags] [-- program args]
+  cumock version
+
+Pipeline per .cu file:
+  1. clang -E with the cumock cuda_runtime.h force-included (qualifier macros
+     like __global__ and __shared__ expand here),
+  2. a source-to-source rewrite of `kernel<<<grid, block>>>(args)` launches
+     and `extern __shared__ T name[]` declarations (clang cannot parse
+     triple-chevrons),
+  3. a normal clang++ compile of the result.
+
+Options: -o OUT, --keep-temps, --cumock-verbose (or CUMOCK_BUILD_VERBOSE=1).
+All other flags are passed through to clang. Env: CUMOCK_CXX overrides clang++.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+VERSION = "0.2.0"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+INCLUDE_DIR = os.path.join(ROOT, "include")
+
+
+def _default_cxx():
+    env = os.environ.get("CUMOCK_CXX")
+    if env:
+        return env
+    for candidate in ("clang++", "g++", "c++"):
+        if shutil.which(candidate):
+            return candidate
+    return "c++"
+
+
+CXX = _default_cxx()
+VERBOSE = os.environ.get("CUMOCK_BUILD_VERBOSE", "") not in ("", "0")
+
+OPEN, CLOSE = "([{", ")]}"
+
+
+def die(msg):
+    print(f"cumock: error: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def string_mask(text):
+    """Mark bytes inside string/char literals so scanners skip them."""
+    n = len(text)
+    mask = bytearray(n)
+    i = 0
+    while i < n:
+        c = text[i]
+        if c == '"' or c == "'":
+            # C++14 digit separators (1'000'000) are not literals.
+            if (c == "'" and 0 < i < n - 1
+                    and (text[i - 1].isalnum() or text[i - 1] == "_")
+                    and (text[i + 1].isalnum() or text[i + 1] == "_")):
+                i += 1
+                continue
+            q = c
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == q or text[j] == "\n":
+                    break
+                j += 1
+            for k in range(i, min(j + 1, n)):
+                mask[k] = 1
+            i = j + 1
+        else:
+            i += 1
+    return mask
+
+
+def split_top(s):
+    """Split on commas at zero paren/bracket/brace depth."""
+    mask = string_mask(s)
+    parts = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(s):
+        if mask[i]:
+            continue
+        if c in OPEN:
+            depth += 1
+        elif c in CLOSE:
+            depth -= 1
+        elif c == "," and depth == 0:
+            parts.append(s[start:i])
+            start = i + 1
+    parts.append(s[start:])
+    return parts
+
+
+def kernel_expr_start(text, pos):
+    """Scan backwards from '<<<' over a (possibly qualified, possibly
+    templated) kernel expression. Returns (start, end) or None."""
+    i = pos
+    while i > 0 and text[i - 1] in " \t\r\n":
+        i -= 1
+    end = i
+    got = False
+    while i > 0:
+        c = text[i - 1]
+        if c in ">)]":
+            open_c = {">": "<", ")": "(", "]": "["}[c]
+            close_c = c
+            depth = 0
+            j = i
+            while j > 0:
+                j -= 1
+                if text[j] == close_c:
+                    depth += 1
+                elif text[j] == open_c:
+                    depth -= 1
+                    if depth == 0:
+                        break
+            if depth != 0:
+                return None
+            i = j
+            got = True
+            continue
+        if c.isalnum() or c == "_":
+            while i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+                i -= 1
+            got = True
+            if i >= 2 and text[i - 2:i] == "::":
+                i -= 2
+                continue
+            break
+        break
+    return (i, end) if got else None
+
+
+def transform_launches(text, fname):
+    guard = 0
+    while True:
+        guard += 1
+        if guard > 100000:
+            die(f"{fname}: launch rewrite did not converge")
+        mask = string_mask(text)
+        idx = -1
+        search = 0
+        while True:
+            cand = text.find("<<<", search)
+            if cand < 0:
+                break
+            if (mask[cand] or (cand > 0 and text[cand - 1] == "<")
+                    or text[cand + 3:cand + 4] == "<"):
+                search = cand + 1
+                continue
+            idx = cand
+            break
+        if idx < 0:
+            break
+
+        n = len(text)
+        depth = 0
+        j = idx + 3
+        endcfg = -1
+        while j < n:
+            if mask[j]:
+                j += 1
+                continue
+            c = text[j]
+            if c in OPEN:
+                depth += 1
+            elif c in CLOSE:
+                depth -= 1
+            elif depth == 0 and text.startswith(">>>", j):
+                endcfg = j
+                break
+            j += 1
+        if endcfg < 0:
+            die(f"{fname}: unterminated '<<<' launch configuration")
+
+        config = text[idx + 3:endcfg]
+        parts = split_top(config)
+        if not 2 <= len(parts) <= 4:
+            die(f"{fname}: launch configuration has {len(parts)} arguments (want 2-4)")
+        g, b = parts[0], parts[1]
+        sh = parts[2] if len(parts) > 2 else "0"
+        st = parts[3] if len(parts) > 3 else "(cudaStream_t)0"
+
+        span = kernel_expr_start(text, idx)
+        if span is None:
+            die(f"{fname}: could not find a kernel expression before '<<<'")
+        kstart, kend = span
+        kern = text[kstart:kend].strip()
+
+        # The generic lambda defers overload resolution to the call, so
+        # template kernels work with deduced *or* explicit template arguments.
+        repl = (f"::cumock::make_launcher(({g}), ({b}), ({sh}), ({st}), "
+                f"[&](auto&&... cumock_a_) {{ ({kern})"
+                f"(static_cast<decltype(cumock_a_)&&>(cumock_a_)...); }})")
+        text = text[:kstart] + repl + text[endcfg + 3:]
+    return text
+
+
+# After preprocessing, `extern __shared__ T name[];` appears as
+# `extern static T name[];` (invalid C++, so the pattern is unambiguous).
+DYN_SHARED = re.compile(
+    r"\bextern\s+static\s+([^;=(){}\[\]]+?)\s*(\b[A-Za-z_]\w*)\s*\[\s*\]\s*;")
+
+
+def transform_dynamic_shared(text):
+    def repl(m):
+        ty = " ".join(m.group(1).split())
+        name = m.group(2)
+        return f"{ty}* {name} = ({ty}*)::cumock::detail::dynamic_shared_ptr();"
+
+    return DYN_SHARED.sub(repl, text)
+
+
+def run_cmd(cmd):
+    if VERBOSE:
+        print("cumock: " + " ".join(cmd), file=sys.stderr)
+    return subprocess.call(cmd)
+
+
+def parse_args(args):
+    flags = []
+    sources = []
+    out = None
+    keep = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-o":
+            i += 1
+            if i >= len(args):
+                die("-o requires an argument")
+            out = args[i]
+        elif a == "--keep-temps":
+            keep = True
+        elif a == "--cumock-verbose":
+            global VERBOSE
+            VERBOSE = True
+        elif a == "-framework":
+            if i + 1 >= len(args):
+                die("-framework requires an argument")
+            flags += [a, args[i + 1]]
+            i += 1
+        elif a.startswith("-"):
+            flags.append(a)
+        else:
+            sources.append(a)
+        i += 1
+    return flags, sources, out, keep
+
+
+def preprocess_flags(flags):
+    """Flags safe for the -E stage: strip linker inputs and -c."""
+    result = []
+    skip_next = False
+    for f in flags:
+        if skip_next:
+            skip_next = False
+            continue
+        if f == "-framework":
+            skip_next = True
+            continue
+        if f == "-c" or f.startswith(("-l", "-L", "-Wl", "-shared")):
+            continue
+        result.append(f)
+    return result
+
+
+def build(args, default_out="a.out"):
+    flags, sources, out, keep = parse_args(args)
+    if not sources:
+        die("no input files")
+    for s in sources:
+        if not os.path.exists(s):
+            die(f"no such file: {s}")
+    cu = [s for s in sources if s.endswith(".cu")]
+    other = [s for s in sources if not s.endswith(".cu")]
+    out = out or default_out
+
+    tmpdir = tempfile.mkdtemp(prefix="cumock-")
+    try:
+        pre_flags = preprocess_flags(flags)
+        transformed = []
+        for src in cu:
+            base = os.path.splitext(os.path.basename(src))[0]
+            pre = os.path.join(tmpdir, base + ".i")
+            post = os.path.join(tmpdir, base + ".cumock.cpp")
+            rc = run_cmd([CXX, "-E", "-x", "c++", "-std=gnu++17", "-I", INCLUDE_DIR,
+                          "-include", "cuda_runtime.h", *pre_flags, src, "-o", pre])
+            if rc:
+                return rc
+            with open(pre) as f:
+                text = f.read()
+            text = transform_launches(text, src)
+            text = transform_dynamic_shared(text)
+            with open(post, "w") as f:
+                f.write(text)
+            transformed.append(post)
+
+        cmd = [CXX, "-std=gnu++17", "-pthread", "-I", INCLUDE_DIR,
+               "-Wno-pragma-once-outside-header", *flags,
+               "-x", "c++", *transformed]
+        if other:
+            cmd += ["-x", "none", *other]
+        cmd += ["-o", out]
+        return run_cmd(cmd)
+    finally:
+        if keep:
+            print(f"cumock: temps kept in {tmpdir}", file=sys.stderr)
+        else:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def run_prog(args):
+    if "--" in args:
+        split = args.index("--")
+        build_args, prog_args = args[:split], args[split + 1:]
+    else:
+        build_args, prog_args = args, []
+    rundir = tempfile.mkdtemp(prefix="cumock-run-")
+    try:
+        exe = os.path.join(rundir, "a.out")
+        rc = build(build_args + ["-o", exe])
+        if rc:
+            return rc
+        return subprocess.call([exe, *prog_args])
+    finally:
+        shutil.rmtree(rundir, ignore_errors=True)
+
+
+def main():
+    argv = sys.argv[1:]
+    if not argv or argv[0] in ("help", "-h", "--help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] in ("version", "--version"):
+        print(f"cumock {VERSION}")
+        return 0
+    if argv[0] == "build":
+        return build(argv[1:])
+    if argv[0] == "run":
+        return run_prog(argv[1:])
+    return build(argv)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

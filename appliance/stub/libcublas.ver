@@ -1,0 +1,5 @@
+/* Match the symbol-version node of the real libcublas.so.12. */
+libcublas.so.12 {
+  global:
+    *;
+};

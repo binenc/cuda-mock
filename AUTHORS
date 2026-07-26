@@ -1,0 +1,5 @@
+BinEnc — author and maintainer
+
+Portions of the appliance's driver dark-API (export-table layouts and the
+integrity-check hash) are derived from the ZLUDA project; see
+THIRD_PARTY_NOTICES.md.

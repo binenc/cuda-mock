@@ -1,0 +1,6 @@
+tests/build/
+appliance/ptxrt/target/
+appliance/ptxrt/prebuilt/
+*.o
+a.out
+.DS_Store

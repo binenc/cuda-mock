@@ -1,0 +1,5 @@
+/* Match the symbol-version node of the real libcufft.so.11. */
+libcufft.so.11 {
+  global:
+    *;
+};

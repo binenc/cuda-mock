@@ -1,0 +1,12 @@
+[package]
+name = "ptxrt"
+version = "0.1.0"
+edition = "2021"
+description = "PTX interpreter for the cuda-mock appliance: executes nvcc-compiled kernels on the host CPU"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+debug = false
+lto = true

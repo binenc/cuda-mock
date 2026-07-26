@@ -1,0 +1,21 @@
+#!/bin/bash
+# nvcc wrapper for the cuda-mock appliance: the REAL NVIDIA nvcc, forced to
+# link the SHARED mock runtime (so binaries load libcudart.so.12) and keep
+# device code uncompressed (so the PTX interpreter can execute kernels).
+#
+# Any request for the static runtime is stripped: `-cudart static`,
+# `--cudart=static`, and `-static` would bake a private copy of cudart into
+# the binary and bypass the mock via the driver's internal export tables.
+# Forcing shared guarantees every appliance-built binary uses the mock.
+args=()
+skip_next=0
+for a in "$@"; do
+  if [ "$skip_next" = 1 ]; then skip_next=0; continue; fi
+  case "$a" in
+    -cudart|--cudart) skip_next=1 ;;
+    -cudart=*|--cudart=*) ;;
+    -static) ;;
+    *) args+=("$a") ;;
+  esac
+done
+exec /usr/local/cuda/bin/nvcc -cudart shared --no-compress "${args[@]}"

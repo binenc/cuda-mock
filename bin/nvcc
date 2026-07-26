@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""nvcc — cumock shim: accepts common nvcc flags, builds via `cumock build`.
+
+GPU-codegen flags (-arch, -gencode, -Xptxas, ...) are accepted and ignored;
+everything else is forwarded to clang through the cumock driver. This exists
+so scripts and agents that reach for `nvcc` on a Mac get a working build
+instead of "command not found".
+"""
+
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CUMOCK = os.path.join(HERE, "cumock")
+
+VERSION_TEXT = """nvcc: NVIDIA (R) Cuda compiler driver
+Copyright (c) 2005-2024 NVIDIA Corporation
+Built on Thu_Mar_28_02:18:24_PDT_2024
+Cuda compilation tools, release 12.4, V12.4.131
+Build cuda_12.4.r12.4/compiler.34097967_0
+"""
+
+# Ignored single-token flags (GPU codegen / nvcc-only behavior).
+DROP = {
+    "-G", "-lineinfo", "--use_fast_math", "-use_fast_math",
+    "--expt-relaxed-constexpr", "--expt-extended-lambda", "--extended-lambda",
+    "-forward-unknown-to-host-compiler", "--forward-unknown-to-host-compiler",
+    "-dc", "-dlto", "--device-c",
+}
+DROP_PREFIX = (
+    "-arch", "-gencode", "--generate-code", "-code", "-rdc", "--relocatable-device-code",
+    "-maxrregcount", "--maxrregcount", "-ccbin", "--compiler-bindir",
+    "--default-stream", "-cudart", "--cudart", "--threads", "-t=",
+)
+# Flags whose value is a separate token and must be dropped with it.
+DROP_WITH_VALUE = {"-gencode", "-arch", "-code", "-ccbin", "-maxrregcount",
+                   "-Xptxas", "-Xfatbin", "-Xnvlink", "--default-stream",
+                   "-cudart", "--threads"}
+
+
+def main():
+    args = sys.argv[1:]
+    if "--version" in args or "-V" in args:
+        sys.stdout.write(VERSION_TEXT)
+        print("[cumock] mock toolchain — kernels execute on the host CPU", file=sys.stderr)
+        return 0
+
+    out = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-Xcompiler", "--compiler-options"):
+            i += 1
+            if i < len(args):
+                out.extend(args[i].split(","))
+        elif a.startswith(("-Xcompiler=", "--compiler-options=")):
+            out.extend(a.split("=", 1)[1].split(","))
+        elif a in DROP_WITH_VALUE:
+            if i + 1 < len(args) and not args[i + 1].startswith("-"):
+                i += 1
+        elif a in DROP or a.startswith(DROP_PREFIX):
+            pass
+        elif a == "-Xlinker":
+            i += 1
+            if i < len(args):
+                out.append("-Wl," + args[i])
+        elif a.startswith("-Xlinker="):
+            out.append("-Wl," + a.split("=", 1)[1])
+        elif a == "--run":
+            pass  # handled below
+        else:
+            out.append(a)
+        i += 1
+
+    if "--run" in args:
+        return subprocess.call([CUMOCK, "run", *out])
+    return subprocess.call([CUMOCK, "build", *out])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

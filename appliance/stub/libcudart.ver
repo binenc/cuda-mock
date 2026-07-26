@@ -1,0 +1,6 @@
+/* Match the symbol-version node of the real libcudart.so.12 so binaries
+   linked against NVIDIA's runtime resolve without loader warnings. */
+libcudart.so.12 {
+  global:
+    *;
+};
